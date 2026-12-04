@@ -23,14 +23,17 @@ Processors (PMPP) as the theory track.
 
 Side projects, between stages:
 
-| Crate         | What it does                                                  | After    |
-|---------------|---------------------------------------------------------------|----------|
+| Crate         | What it does                                                  | After      |
+|---------------|---------------------------------------------------------------|------------|
 | `filler-ch4`  | Device query (SM count, the four per-SM pools) and the PMPP   | PMPP ch. 4 |
-|               | ch. 4 arithmetic: blocks, warps, waves, occupancy, data edge  |          |
+|               | ch. 4 arithmetic: blocks, warps, waves, occupancy, data edge  |            |
+| `filler-ch5`  | Tiled matmul played out on the CPU (no GPU): counts global    | PMPP ch. 5 |
+|               | memory reads, naive vs tiled, with boundary checks and FLOP/B |            |
 
 Requires an NVIDIA GPU, CUDA toolkit 13.0+, clang-21 and cargo-oxide.
 The pinned nightly toolchain is set in `rust-toolchain.toml`; run
-`cargo oxide doctor` to check your setup.
+`cargo oxide doctor` to check your setup. `filler-ch5` is plain Rust
+and runs with `cargo run`.
 
 ## License
 
