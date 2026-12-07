@@ -24,7 +24,7 @@
 //! PROCESSING BLOCK runs WARPS.
 //!     Once a block lands, the hardware cuts it into warps of 32 threads 
 //!     (consecutive threadIdx). Each warp is assigned to one of the SM's N processing blocks:
-//!     a dispatcher plus its cores. The dispatcher fetches one instruction at once;
+//!     a dispatcher plus its cores. The dispatcher fetches one instruction at a time;
 //!     all 32 threads execute it on their own data (SIMD). N processing blocks = 
 //!     N warps issuing at the same instant; the rest are resident, waiting for their
 //!     turn (latency hiding).
@@ -32,7 +32,7 @@
 //! CORES run THREADS.
 //!     Inside the processing block, one thread per core per round.
 //!     Fewer cores than 32 -> the warp runs in rounds (8 cores = 4 rounds),
-//!     still as once instruction.
+//!     still as one instruction.
 //! 
 //! Where this file sits: it talks to the top 2 levels only. The GPU (SM count)
 //! and the SM (its four pools) are what the driver can tell us; warps and cores show up in
@@ -42,7 +42,7 @@ use cuda_core::CudaContext;
 use cuda_core::{sys, IntoResult};
 
 /// Ask the driver one numbered attribute of the GPU.
-/// `fn name(args) -> type` defines a function; `CudaContext` borrows the
+/// `fn name(args) -> type` defines a function; `&CudaContext` borrows the
 /// context (we only read it). `sys` = cuda_core's re-export of the raw
 /// C bindings; CUdevice_attribute is the type of the attribute numbers. 
 fn attribute(ctx: &CudaContext, attr: sys::CUdevice_attribute) -> Result<i32, cuda_core::DriverError> {
@@ -75,7 +75,7 @@ struct Card {
 /// What is being calculated here?
 /// Everything the host fixes at launch time, before the GPU sees anything:
 /// how many blocks and warps the launch creates, how many threads have no data
-/// (because threads come in whole blocks but data comes in any size).
+/// (because threads come in whole blocks but data comes in any size),
 /// and how the data edge cuts through the warps. None of this depends on the
 /// card except the warp size.
 /// 
@@ -93,7 +93,7 @@ fn launch_report(card: &Card, n: u32, block: u32) {
 
     // 2. Warps
     // Once on an SM, each block is cut into warps of 32 threads.
-    // A block size not multiple of 32 gets a last warp padded with
+    // A block size not a multiple of 32 gets a last warp padded with
     // inactive threads, hence div_ceil again. Total warps = blocks x warps per block;
     // this is the count the SM's dispatchers work through.
     // Those padded threads take seats in every pool (thread seats, registers) and cores in every pass,
@@ -101,14 +101,14 @@ fn launch_report(card: &Card, n: u32, block: u32) {
     // Padding happens in every block and comes from the block-size choice; extras from div_ceil happen
     // in the last block only and come from the data size. The first is always avoidable, the second usually isn't.
 
-    // Why a block size is not a multiple of 32 is a mistake (e.g. 48):
+    // Why a block size that is not a multiple of 32 is a mistake (e.g. 48):
     // The hardware cuts the block into warps of 32: warp 0 = 32 real threads,
     // warp 1 = 16 real + 16 padding. Nothing breaks; results are correct.
     // The cost is waste, charged twice, in EVERY block of the launch:
     // 1. Cores: each instruction of warp 1 goes to 32 cores, 16 do nothing.
     // 2. Pools: the SM charges the block 64 thread seats (and registers), not 48.
     //      The pools fill with padded threads, so fewer USEFUL threads are resident per SM
-    //      (my card: 24 blocks x 48 = 1152 of 1526 seats useful),
+    //      (my card: 24 blocks x 48 = 1152 of 1536 seats useful),
     //      and with bigger sizes (480 vs 512), fewer blocks fit as well.
     // Fix: A multiple of 32 (128, 256, 512). Same cost, no padding.
 
@@ -155,11 +155,11 @@ fn card_report(card: &Card, n: u32, block: u32, regs_per_thread: u32, smem_per_b
     // Block seats alone: 24, whatever the block size.
     let by_blocks = card.blocks_per_sm; 
     // Registers alone: each block takes (block x regs per thread) registers.
-    // "how many blocks would fit on the sm if THIS pool were the ONLY limit?"
+    // "how many blocks would fit on the SM if THIS pool were the ONLY limit?"
     let by_regs = card.regs_per_sm / (block * regs_per_thread);
-    // Shared memory alone. A kernel with no shared memory has no limit from this pool.: u32::MAX
-    // (the biggest u32) so it nevers wins the min. Diving by 0 would panic.
-    // "how many blocks would fit on the sm if THIS pool were the ONLY limit?"
+    // Shared memory alone. A kernel with no shared memory has no limit from this pool: u32::MAX
+    // (the biggest u32) so it never wins the min. Dividing by 0 would panic.
+    // "how many blocks would fit on the SM if THIS pool were the ONLY limit?"
     let by_smem = if smem_per_block == 0 { u32::MAX } else { card.smem_per_sm / smem_per_block };
 
     // 2. The verdict: the smallest opinion is what actually fits, because a block needs room
@@ -178,9 +178,9 @@ fn card_report(card: &Card, n: u32, block: u32, regs_per_thread: u32, smem_per_b
 
     // 3. Waves: blocks per wave = fits x SMs; waves = div_ceil (a partly
     // full last wave still costs a whole wave).
-    let blocks = n.div_ceil(block); // We determine the number of block by ceil dividing n by the size of the blocks we chose
+    let blocks = n.div_ceil(block); // We determine the number of blocks by ceil dividing n by the size of the blocks we chose
     let per_wave = fits * card.sm_count; // We determine the number of blocks per wave by multiplying how many blocks fit by SM count
-    let waves = blocks.div_ceil(per_wave); // We determine the number of waves by ceil diving the number of blocks we chose by how many blocks can run per wave
+    let waves = blocks.div_ceil(per_wave); // We determine the number of waves by ceil dividing the number of blocks we chose by how many blocks can run per wave
     let last_wave_fill = 100.0 * (blocks - (waves - 1) * per_wave) as f32 / per_wave as f32;
 
     // 4. Occupancy: resident threads / thread seats. Counting warps gives the same
@@ -199,7 +199,7 @@ fn card_report(card: &Card, n: u32, block: u32, regs_per_thread: u32, smem_per_b
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 1. Open the GPU. Same call as Stages 0-2: device 0, primary context.
-    // No stream needed yet: a query is question to the driver, not work for the queue.
+    // No stream needed yet: a query is a question to the driver, not work for the queue.
     let ctx = CudaContext::new(0)?;
 
     // 2. Card-wide facts.
@@ -221,7 +221,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // 4. Per-BLOCK limits (not pools): what one block may look like.
     // launch_limits() returns a struct DeviceLaunchLimits; its fields are
-    // private, so values come out through getter methods: limits.max_thread_per_block().
+    // private, so values come out through getter methods: limits.max_threads_per_block().
     // These are the limits prepare_<kernel> checks against the launch contract.
     let limits = ctx.launch_limits()?;
     println!("max threads per block: {}", limits.max_threads_per_block());
@@ -237,8 +237,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // max shared memory per block: 49152 bytes
 
     // The results show that my card can have 36 x 1,536 = 55,296 threads (1,728 warps)
-    // resident at once (sitting on the SMs, registers in place), not how many running at once. 
-    // To calculate the number of threads running at instant = one warp per processing block. 
+    // resident at once (sitting on the SMs, registers in place), not how many are running at once. 
+    // The number of threads running at any instant =one warp per processing block. 
     // We first need to find how many processing blocks we have per SM to see how many threads
     // we can run at once.
     
@@ -267,9 +267,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Thread seats / block seats = 1536 / 24 = 64: a block smaller than 64 threads 
     // uses up the block seats before the thread seats. Each landing block takes 1 block seat
     // and (block size) thread seats; with 32-thread blocks, the 24th block takes the last block seat while
-    // only 768 of 1537 thread seats are used -> 50% occupancy. At exactly 64, both pools run out on the same block.
+    // only 768 of 1536 thread seats are used -> 50% occupancy. At exactly 64, both pools run out on the same block.
 
-    // 5. Bundle the pools Part 2.
+    // 5. Bundle the pools for Part 2.
     // Card { field: value, ... } builds a struct; when a local has the same
     // name as the field, `field: field` can be written just `field`.
     let card = Card {
@@ -312,7 +312,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // -> 6 blocks per SM, limited by thread seats; occupancy 100%
     // -> 216 blocks per wave; 2955 blocks = 14 waves (last 68% full)
 
-    // For the one above, only 6 blocks fit. Each block is 256 threads, so 6 x 1536 are resident.
+    // For the one above, only 6 blocks fit. Each block is 256 threads, so 6 x 256 = 1536 are resident.
     // We have 100% occupancy since 100 * (1536 / 1536) = 100.
     // With 36 SMs on the card, we have 36 x 6 = 216 blocks per wave. 
     // We have 756_480 / 256 (n / block size) = 2955 blocks.
@@ -333,7 +333,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         card_report(&card, 756_480, block, 32, 0);
     }
     card_report(&card, 756_480, 512, 32, 0);
-    // For the above example, with a block size of 512, N of 756_480, 32 regs per block, and 0 smem per block:
+    // For the above example, with a block size of 512, N of 756_480, 32 regs per thread, and 0 smem per block:
     // By threads = 1536 / 512 = 3 blocks fit
     // By blocks = 24 blocks fit
     // By regs = 65536 / (512 x 32) = 65536 / 16384 = 4 blocks fit
@@ -344,7 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // With 36 SMs on the card, we have 36 x 3 = 108 blocks per wave.
     // With an N of 756480 and block size of 512, we have 756480 / 512 = 1477.5 = 1478 blocks.
     // If we have 108 blocks per wave, that means we have 1478 / 108 = 13.69 = 14 waves.
-    // We will have 1478 x 512 = 756736 totals threads, so we will have 756480 - 756736 = 256 extra threads.
+    // We will have 1478 x 512 = 756736 total threads, so we will have 756736 - 756480 = 256 extra threads.
     // Thread seats filled up first.
 
     card_report(&card, 756_480, 512, 33, 0);

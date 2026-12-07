@@ -2,6 +2,9 @@
 resolver = "2"
 members = ["filler-ch4", "filler-ch5", "stage0-vec-add", "stage1-matmul", "stage2-image-filters"]
 
+[workspace.package]
+license = "MIT OR Apache-2.0"
+
 [workspace.dependencies]
 # Device side: what kernels can use (thread indexing, DisjointSlice, #[kernel]).
 cuda-device = { git = "https://github.com/NVIDIA/cuda-rust", rev = "4ab9ab3e42" }

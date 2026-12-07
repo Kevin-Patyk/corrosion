@@ -7,8 +7,8 @@
 //! ## What changes from Stage 0
 //! 
 //! Stage 0's data was one flat row, so each thread needed one number: its seat.
-//! A matrix has rows and column, so here each thread gets a (row, col). Each block
-//! is a square tile of threads, and the grid lats the files over the output matrix.
+//! A matrix has rows and columns, so here each thread gets a (row, col). Each block
+//! is a square tile of threads, and the grid lays the tiles over the output matrix.
 //! 
 //! The CPU-side procedure is unchanged. Everything new is about the second dimension.
 //! 
@@ -61,7 +61,7 @@
 //! 
 //! Mapping happens once: the thread turns its block and position numbers into the
 //! element it's responsible for. Linearizing happens every time the thread reads or 
-//! write memory: its C element once, and each A and B element in the loop. The
+//! writes memory: its C element once, and each A and B element in the loop. The
 //! matrices are already stored flat; linearizing just finds each element's spot in the line.
 //! 
 //! In Stage 0 both collapsed into index_1d: the data was already flat, so seat =
@@ -71,7 +71,7 @@
 //! hands over neighbouring bytes in one go. With x -> col and row-major data,
 //! neighbouring threads touch neighbouring memory, which is fast. (For column-major
 //! data it would flip: x -> row.) This only affects speed, never correctness.
-//! More in PMPP ch 4. and 6.
+//! More in PMPP ch. 4 and 6.
 //! 
 //! ## Launch shape and the bounds check
 //! 
@@ -139,7 +139,7 @@ const WIDTH: usize = 100;
 //  kernels::load(&ctx) -> loads the GPU code onto the device
 //  module.prepare_matmul() -> checks the launch shape against the contract
 // module.matmul(...) -> starts the kernel on a queue (stream)
-// `kernels` is just the modules name; any name works, we call it via kernels::load
+// `kernels` is just the module's name; any name works, we call it via kernels::load
 #[cuda_module]
 mod kernels {
     // Plain Rust: bring WIDTH and the imports from the file into this module
@@ -155,7 +155,7 @@ mod kernels {
     // 16 x 16 = 256. Must match the block size in the contract.
     #[launch_bounds(256)] 
     // The launch contract: domain = 2 means a 2D launch (x and y used, z is 1).
-    // block = (16, 16, 1) means the host must ask for exactly 16 x 16 blocks.
+    // block = (16, 16, 1) means the host must ask for blocks of exactly 16 x 16 threads.
     // Because of this contract, the launch from the CPU can be safe (no unsafe).
     #[launch_contract(domain = 2, block = (16, 16, 1))]
     pub fn matmul(
@@ -193,7 +193,7 @@ mod kernels {
         let row = thread::index_2d_row();
         let col = thread::index_2d_col();
 
-        // ---- 2. Bounds check, then linearize C's spot ----so 
+        // ---- 2. Bounds check, then linearize C's spot ----
         // index_2d takes no arguments: it reads this thread's position from the
         // GPU and works out row and col itself (same mapping formula as step 1).
         // Our `row` and `col` variables are a separate copy of the same numbers, used for reading A and B.
@@ -201,16 +201,16 @@ mod kernels {
         // Reading it from the GPU guarantees every thread a unique spot, which is what makes c.get_mut safe.
         // It checks col < WIDTH, then computes row * WIDTH + col (linearizing).
         // None = too far right: this thread does nothing.
-        // Our thread has a (row, col) in the matrix C, first we check if the col is within then width, then the row
+        // Our thread has a (row, col) in the matrix C, first we check if the col is within the width, then the row
         // Note: Both checks use WIDTH only because our matrix is square. For a non-square matrix, row would
         // be checked against the height instead.
         if let Some(c_idx) = thread::index_2d::<WIDTH>() {
             // The GPU knows nothing about our matrix; a thread only knows its block and position numbers
             // So the size has to come from us, and with `index_2d::<WIDTH>()`, it comes in as the constant `WIDTH`
-            // index_2d recomputes (row, col) itself from the thread's built in values, checks col < WIDTH, and returns the linearized spot
-            // row * WIDTH + col, wrapped as "one spot per thread" index
+            // index_2d recomputes (row, col) itself from the thread's built-in values, checks col < WIDTH, and returns the linearized spot
+            // row * WIDTH + col, wrapped as a "one spot per thread" index
 
-            // index_2d does NOT Check the row, so we do it. It must come before the loop:
+            // index_2d does NOT check the row, so we do it. It must come before the loop:
             // a too-big row would just read past the end of A.
             if row < WIDTH {
                 // ---- 3. The job: C[row][col] = row `row` of A . column `col` of B ----
@@ -233,12 +233,12 @@ mod kernels {
                     // of row `row` of A and column `col` of B. A and B are flat too, so each position along that row and column 
                     // is linearized to find where it sits in memory.
                     // The position of (row, col) in C is used to determine which entire row is needed from A
-                    // and which entire row is needed from B.
+                    // and which entire column is needed from B.
                     sum += a[row * WIDTH + k] * b[k * WIDTH + col];
                     // Memory is always flat (A, B, C alike). What matters is what we know:
                     // - a (row, col) position -> needs linearizing formula
                     // - a flat spot already -> no formula
-                    // 2D launch: each threads gets (x, y) -> (col, row) so it thinks in
+                    // 2D launch: each thread gets (x, y) -> (col, row) so it thinks in
                     // (row, col) and must linearize. A[row][k] and B[k][col] are also
                     // (row, col) positions, in their own matrix -> same formula.
                 }
@@ -246,7 +246,7 @@ mod kernels {
                 // ---- 4. Write this thread's one element of C ----
                 // get_mut takes c_idx (the spot from step 2) and checks it against C's ACTUAL length.
                 // Our row/col checks assume the CPU made c exactly WIDTH * WIDTH long, but the kernel can't see that:
-                // if c were too small, the spot could pass our checks and still be pass the end.
+                // if c were too small, the spot could pass our checks and still be past the end.
                 // get_mut is also the only safe way to write to a DisjointSlice (the no-check version is unsafe).
                 // In our kernel None never happens: it's a safety net for a CPU-side bug. Cheap: once per thread.
                 if let Some(c_elem) = c.get_mut(c_idx) {
@@ -259,7 +259,7 @@ mod kernels {
 
 // 1. We launch a grid of blocks. Rounding up usually gives more threads than output elements.
 // 2. Each thread maps itself to an output spot `(row, col)`.
-// 3. `index_2D::<WIDTH>` checks `col < WIDTH`, and we check `row` ourselves. Threads that fail either check do nothing.
+// 3. `index_2d::<WIDTH>` checks `col < WIDTH`, and we check `row` ourselves. Threads that fail either check do nothing.
 // 4. The thread reads its inputs and calculates. We linearize the input spots ourselves.
 // 5. It writes the result to the output spot. That spot is the linearized index `index_2d` already returned, passed to `get_mut`.
 
@@ -275,7 +275,7 @@ mod kernels {
 // But A and B sit in memory as flat lines, and `a[...]` takes a single spot number.
 // The thread's output spot `(row, col)` picks a whole row of A and whole column of B, and since A
 // and B are flat in memory, each element is linearized before reading: A `(row, k)` -> `row * WIDTH + k`,
-// B `(k, col)` -> `k + WIDTH + col`.
+// B `(k, col)` -> `k * WIDTH + col`.
 
 // main returns a Result so we can use `?` below.
 // `Ok(())` = everything worked. `Err(...)` = something failed.
@@ -288,16 +288,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // `?` = if this failed, stop main and return the error.
     let ctx = CudaContext::new(0)?;
 
-    // The queue (CUDA calls its a "stream").
+    // The queue (CUDA calls it a "stream").
     // Copies and kernel launches are put into it and run in order.
     // default_stream() gives the context's ready-made queue.
-    // This means we use the existing strea and do not have to create it ourselves
+    // This means we use the existing stream and do not have to create it ourselves
     // Every context comes with one queue already set up, called the default_stream
     // We can make extra streams ourselves, but will not do so right now.
     let stream = ctx.default_stream();
     // The CPU puts jobs into the queue (copy this data over, run this kernel, copy the result back)
     // and the GPU works through them in the order they were added.
-    // Not everything goes throuygh the queue: setup steps like opening the GPU and loading kernels
+    // Not everything goes through the queue: setup steps like opening the GPU and loading kernels
     // go through the context.
     // Adding a job != job done. The CPU can add a job and move on before the GPU finished it.
     // That's why the order matters: the kernel can't start before the copy in front of it is done
@@ -339,8 +339,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // C: reserve WIDTH*WIDTH floats on the GPU, filled with zeros.
     // Nothing to copy: the kernel writes C.
     // Must be exactly WIDTH*WIDTH: the kernel's get_mut checks this length.
-    // `mut` because the kernel writes into it (the launder takes &mut).
-    // `: DeviceBuffer<f32>` tells Rust the element type (zerod has not data to guess it from).
+    // `mut` because the kernel writes into it (the launcher takes &mut).
+    // `: DeviceBuffer<f32>` tells Rust the element type (zeroed has no data to guess it from).
     let mut c_dev: DeviceBuffer<f32> = DeviceBuffer::zeroed(&stream, WIDTH * WIDTH)?;
 
     // The above are fallible because they can fail (GPU out of memory, driver refuses the copy, etc.),
@@ -349,14 +349,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // ----- 4. Load the kernels, launch -----
     // load: give the GPU our compiled kernel code (PTX, built by cargo oxide)
-    // unsafe: we promise the GPU Code bundle in this program is the one compiled
+    // unsafe: we promise the GPU code bundle in this program is the one compiled
     // from our `kernels` module. cargo oxide makes sure of that, but Rust can't check
-    // itself, so we must write `unsafe`.
+    // it itself, so we must write `unsafe`.
     let module = unsafe { kernels::load(&ctx)? };
 
     // Blocks per direction. div_ceil = divide and round UP:
     // 100 / 16 = 6.25 -> 7 blocks -> 7 * 16 = 112 threads per direction.
-    // 12 extra off the matrix (our bounds check skip them)
+    // 12 extra off the matrix (our bounds check skips them)
     // `as u32`: the launch takes u32 numbers
     let blocks = (WIDTH as u32).div_ceil(16);
 

@@ -129,8 +129,8 @@
 use cuda_core::{CudaContext, DeviceBuffer};
 
 // cuda_device is the GPU side: what kernel code can use (thread indices,
-// DisjointSlice) plus the two macros that mark kernels bundle them, and
-// declar their launch shape.
+// DisjointSlice) plus the macros that mark kernels, bundle them, and
+// declare their launch shape.
 use cuda_device::{DisjointSlice, cuda_module, kernel, launch_bounds, launch_contract, thread};
 
 // LaunchConfig: the launch numbers (how many blocks, threads per block).
@@ -145,7 +145,7 @@ const N: usize = 1000;
 // The Kernel: The recipe (code) each GPU thread runs, compiled at BUILD time
 //
 // #[cuda_module] marks a module holding kernels. At build time it:
-// - compiles every #[kernel] inside the GPU code and pack it into our program 
+// - compiles every #[kernel] inside to GPU code and packs it into our program 
 //      (the "one program, recipe packed inside" from our diagram)
 // - generates kernels::load(&ctx), which hands that packed code to the GPU driver
 //     at runtime (used at the end of Part 1 below);
@@ -154,13 +154,13 @@ const N: usize = 1000;
 
 // Learning this procedure is dense, especially at this early stage
 // since we are introducing a lot of new concepts. 
-// But if you strip away the detail, and everything we did today rests on five ideas:
-// 1. Two separate memorys. Data has to be copied to the GPU and back.
+// But if you strip away the detail, everything we did today rests on five ideas:
+// 1. Two separate memories. Data has to be copied to the GPU and back.
 // 2. A queue. The CPU adds jobs and moves on; the GPU works through them in order.
 //      The CPU only waits when it needs something finished.
 // 3. One function, thousands of copies. A kernel is the work for one element, and every thread runs it.
 // 4. Indexing. Each thread works out which element is its own.
-// 5. Launch shape. The CPU decies how many threads, grouped in blocks, cover the data.
+// 5. Launch shape. The CPU decides how many threads, grouped in blocks, cover the data.
 
 // From a high-level perspective, the procedure is:
 // 1. context      open a session with the GPU
@@ -172,8 +172,8 @@ const N: usize = 1000;
 // 7. check        compare with the CPU's answer
 
 // We can have several kernels in one mod kernels
-// The macro's documentation says its generates one launch method per `#[kernel]`
-// A single kernels::load(&ctx) loads them all at once, and you launch whichever you
+// The macro's documentation says it generates one launch method per `#[kernel]`
+// A single kernels::load(&ctx) loads them all at once, and you launch whichever you need
 #[cuda_module]
 mod kernels {
     use super::*; // brings the imports above into this module
@@ -249,25 +249,25 @@ mod kernels {
 
         // We are essentially just taking the blocks with threads and flattening it into a 1d
         // object so that we don't need to refer to the indices by (block number, thread index in block), 
-        // such as (0, 234) - Block 0, thead number 234,
+        // such as (0, 234) - Block 0, thread number 234,
         // and we can just say "element i" instead.
         // The flattening hides that grouping from the code that handles the data.
         let idx = thread::index_1d();
         // Mapping is always needed, even in a 1D context
-        // We are still mapping the blocks/threads to data, and we stil need the global index formula
+        // We are still mapping the blocks/threads to data, and we still need the global index formula
         // Each thread only knows which block + which position in the block and the global index formula
         // turns that into "which piece of the data is mine."
         // 1D skips linearizing because the mapping already gives a flat spot, so there is nothing to convert.
 
         // Indexing = how threads map onto data: the rule that turns a 
-        // thread's built-n numbers (block, position in block) into WHICH
+        // thread's built-in numbers (block, position in block) into WHICH
         // piece of data it works on. Here the rule is simple: seat number = element number.
         // Later stages use other mappings:
-        //  - images (Stages 1): row + column, one thread per pixel
+        //  - images (Stage 1): row + column, one thread per pixel
         //  - more data than threads: each thread handles every Nth element (a "grid-stride loop");
-        // - tiles (Stage 6): a black shares on tile of a matrix.
+        // - tiles (Stage 6): a block shares one tile of a matrix.
         // The mapping also affects SPEED: neighboring threads reading neighbouring memory is much faster
-        // then scattered reads.
+        // than scattered reads.
 
         // We do this because we need to map the GPU threads to elements in our data
         // The GPU only tells each thread where it sits in the launch (block and position)
@@ -275,18 +275,18 @@ mod kernels {
         // The question every kernel answers first stays the same: which data is mine?
         
         // .get() unwraps it to a plain usize, for ordinary indexing of a,b.
-        // Converts it from a ThreadIndex to as usize, the ordingary number type Rust uses for indexing
+        // Converts it from a ThreadIndex to a usize, the ordinary number type Rust uses for indexing
         let i = idx.get();
         
-        // get_mut IS the bounds check (PMPP's `if (i < n`): Some for seats 0..999,
+        // get_mut IS the bounds check (PMPP's `if (i < n)`): Some for seats 0..999,
         // None for the 24 idle seats 1000...1023, which then do nothing.
         // Impossible to forget.
         // We are using if let Some() because get_mut returns an Option
         // if let handles both cases in one line:
-        // if its some, we run the thread's element
-        // if its None, it skips the block, thread does nothing
-        // Would be the same as: `match c.get_mut(idx) { Some(c_elem) = > do something, None => {}}`
-        // get_mut is called on c (the output) with the thread index - it hands back that threads element or None if it is past the end
+        // if it's Some, we run the thread's element
+        // if it's None, it skips the block, thread does nothing
+        // Would be the same as: `match c.get_mut(idx) { Some(c_elem) => do something, None => {}}`
+        // get_mut is called on c (the output) with the thread index - it hands back that thread's element or None if it is past the end
         if let Some(c_elem) = c.get_mut(idx) {
             // Only seats 0..999 get here: get_mut returned Some, which it
             // only does when i < c's length (1000). a and b also hold 1000
@@ -305,8 +305,8 @@ fn main() {
     //  
     // Open a session ("context") with GPU number 0, the first (and here only)
     // GPU in the machine. In CUDA's vocabulary, the physical GPU is the "device"; the context
-    // is our session with it. Every body and loaded kernel we create from now on belongs to this session
-    // and its cleaned up when it ends.
+    // is our session with it. Every box and loaded kernel we create from now on belongs to this session
+    // and it's cleaned up when it ends.
     //
     // This can fail (No NVIDIA GPU, driver problem), so it returns a Result.
     // For a learning project, we just stop with a message.
@@ -326,7 +326,7 @@ fn main() {
     // outlive the session.
     // counts now: session = 2 (ctx + the stream's), stream = 1.
     let stream = ctx.default_stream();
-    // The CPU and GPU don't have to keep the pace: the CPU adds jobs quickly
+    // The CPU and GPU don't have to keep pace: the CPU adds jobs quickly
     // and moves on, and the jobs wait in the queue until the GPU gets to them.
     // That's why the launch returns at once while the kernel runs later.
 
@@ -338,7 +338,7 @@ fn main() {
     // An atomic does all 3 steps at once and another thread has to wait its turn
 
     // `ctx` and `stream` are wrapped in Arc because everything we create later (boxes of GPU memory, the loaded 
-    // kernel, the queue itself) only make sense while the session is still open. So each of those quietly holds its own 
+    // kernel, the queue itself) only makes sense while the session is still open. So each of those quietly holds its own 
     // Arc of what it depends on and the session stays alive until the LAST thing using it is gone, 
     // in whatever order our variables are dropped. That makes "box outlives its session" impossible without
     // lifetime annotations everywhere. This is true since `DeviceBuffer` contains its own `Arc<CudaContext>` as well.
@@ -405,7 +405,7 @@ fn main() {
     // Like the boxes, the loaded module belongs to the session.
     // Happens once; the module is reused for every launch.
     let module = unsafe { kernels::load(&ctx) }.expect("Failed to load the kernel");
-    // The kernel itself never mentions ctx: its just a recipe, compiled before any session exists.
+    // The kernel itself never mentions ctx: it's just a recipe, compiled before any session exists.
     // THIS line above ties it to our session: it loads the GPU code into CTX, and the returned module
     // holds its own Arc of ctx (like the stream and the boxes), so it belongs to, and keeps alive,
     // this session.
@@ -431,7 +431,7 @@ fn main() {
 
     // The launch numbers -----
     //
-    // This where "4 blocks of 256 threads" is decided: by the CPU, at launch.
+    // This is where "4 blocks of 256 threads" is decided: by the CPU, at launch.
     // The kernel never knows in advance; it reads these numbers back from the GPU while running (index_1d).
     //
     // 256 threads per block: a common default. It's a multiple of 32 (one warp), so no warp is left half-empty.
@@ -443,10 +443,10 @@ fn main() {
     // rounding up gives 1024 threads, 24 idle.
     let blocks = (N as u32).div_ceil(THREADS_PER_BLOCK);
 
-    // Eeach dimension is (x, y, z). Ours are 1D: y and z are 1. This MUST match
+    // Each dimension is (x, y, z). Ours are 1D: y and z are 1. This MUST match
     // the kernel's index_1d, which checks for a 1D launch.
     // shared_mem_bytes: per-block scratch memory (why blocks exist); we don't use any yet.
-    // Shortcut: LaunchConfig::for_num_elems(N as U32) gives the same result
+    // Shortcut: LaunchConfig::for_num_elems(N as u32) gives the same result
     // (256 threads per block, blocks rounded up, no shared memory). We write it out
     // by hand here so the numbers are visible
     let config = LaunchConfig1D::new(blocks, THREADS_PER_BLOCK, 0);
@@ -496,9 +496,9 @@ fn main() {
     // and doesn't know which kernel it's for. So this "raw" launch is `unsafe`: we promise the numbers
     // fit the kernel.
     // "Fit" means the launch has the shape the kernel was written for:
-    // ours numbers its thread as one flat row (index_1d), so the launch
+    // ours numbers its threads as one flat row (index_1d), so the launch
     // must be a flat row of blocks too (y = z = 1). With say, a 4 x 2 grid,
-    // two blocks would compute the same seat numbers and two thread would write the same element of c.
+    // two blocks would compute the same seat numbers and two threads would write the same element of c.
     //
     // The prepared launch, our next version, makes the library check it.
     //
@@ -556,16 +556,16 @@ fn main() {
     // Check every element -----
     //
     // Compare the GPU's answer with the same sum done on the CPU.
-    // Checking a GPU result against a simple CPU version (a "reference") is the standard weay to test
+    // Checking a GPU result against a simple CPU version (a "reference") is the standard way to test
     // kernels; later stages do the same.
     //
     // Why a tolerance (1e-5) instead of ==? Floating point maths can round slightly differently on 
-    // the CPU and the GPU. Our numbers are small whole numbers that store f32 directly, so here ==
+    // the CPU and the GPU. Our numbers are small whole numbers that f32 stores exactly, so here ==
     // would work too, but the tolerance is the habit that stays correct in later stages.
     let mut errors = 0;
     for i in 0..N {
         let expected = a_host[i] + b_host[i];
-        if c_host[i] - expected.abs() > 1e-5 {
+        if (c_host[i] - expected).abs() > 1e-5 {
             if errors < 5 {
                 // Only print the first few, so a broken kernel doesn't flood the terminal
                 eprintln!(" Error at [{}]: expected {}, got {}", i, expected, c_host[i])

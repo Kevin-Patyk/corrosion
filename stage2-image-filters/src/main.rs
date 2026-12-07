@@ -1,7 +1,7 @@
 //! Stage 2 - Image Filters (grayscale, then blur)
 //! 
-//! PMPP: Chapter 3 (multidimensional grids and data): the colour-to-grayscale and blue examples. Chapter 7 (convolution) is 
-//! an optional background for the blur. This stage reuses everything from stage1-matmaul (mapping, bounds checks
+//! PMPP: Chapter 3 (multidimensional grids and data): the colour-to-grayscale and blur examples. Chapter 7 (convolution) is 
+//! an optional background for the blur. This stage reuses everything from stage1-matmul (mapping, bounds checks,
 //! linearizing) on real data: a picture loaded from a file.
 //! 
 //! ## What changes from Stage 1
@@ -17,8 +17,8 @@
 //! 
 //! ## What is grayscale?
 //! 
-//! A colour needs three numbers (how much red, green blue). A shade of gray needs only one: its bightness,
-//! from 0 (black) to 255 (white). Gratscale mixes each pixel's three values into one:
+//! A colour needs three numbers (how much red, green, blue). A shade of gray needs only one: its brightness,
+//! from 0 (black) to 255 (white). Grayscale mixes each pixel's three values into one:
 //! 
 //!     gray = 0.21 * R + 0.72 * G + 0.07 * B
 //! 
@@ -45,11 +45,11 @@
 //! `width` is always the number of PIXELS across, not the values. The `* 3` comes after finding the pixel.
 //! One row of the input is width * 3 values; the whole input is width * height * 3.
 //! 
-//! The gray output has 1 value per pixel, so it's just row * width + col. Input and out have the same
+//! The gray output has 1 value per pixel, so it's just row * width + col. Input and output have the same
 //! (row, col) for a pixel, but different formulas for where it lives in memory.
 //! 
 //! ## What each thread does
-//!     1. Map: which outpit pixel is mine? -> (row, col)
+//!     1. Map: which output pixel is mine? -> (row, col)
 //!     2. Check: col < width and row < height, otherwise stop
 //!     3. Linearize: where is my output spot, and where are the inputs I need?
 //!     4. Read + calculate
@@ -74,7 +74,7 @@
 //! A picture's width comes from the file, so the kernel has to receive it at launch instead.
 //! (TODO: name the cuda-oxide API once verified from source; likely index_2d_runtime + RowWidth)
 //! 
-//! ## What are we acheiving this file?
+//! ## What are we achieving in this file?
 //! 
 //!     Part 0: Load the picture from images/ and turn it into a flat RGB list
 //!     Part 1: Context + stream, copy the picture to the GPU, make the box for the gray output, load the kernels
@@ -86,7 +86,7 @@
 // Imports -----
 
 // RowWidth: wraps an output buffer + its row width, for kernels whose output 
-// is a DisJointSlice<_, Runtime2DIndex> (the width is only known at run time).
+// is a DisjointSlice<_, Runtime2DIndex> (the width is only known at run time).
 use cuda_host::{RowWidth, cuda_module};
 
 // `image` loads and saves picture files.
@@ -94,7 +94,7 @@ use image::GrayImage;
 
 // cuda_device is the GPU side: thread positions, DisjointSlice, and the macros that make a kernel
 // and declare its launch shape
-// A DisjoitSlice is cuda-oxide's type for an output list that many threads write to at the same time
+// A DisjointSlice is cuda-oxide's type for an output list that many threads write to at the same time
 // "Disjoint" means not overlapping: each thread may only write to its own spot 
 // Thousands of threads run the kernel at once. If two of them wrote to the same spot,
 // the result would depend on which one happened to finish last, so you would get a different answer run to run
@@ -132,7 +132,7 @@ const BLOCK: u32 = 16;
 //      <name>(&stream, &prepared, args...) launcher, type-checked like any Rust call.
 #[cuda_module]
 mod kernels {
-    // `mod` = module, a named box for code. Code inside can't see the files imports by default;
+    // `mod` = module, a named box for code. Code inside can't see the file's imports by default;
     // `use super::*` pulls in everything from the level above (`super`), `*` = all of it.
     use super::*;
 
@@ -154,9 +154,9 @@ mod kernels {
         width: u32,
         height: u32,
         // Input: the color picture, 3 bytes per pixel. Read-only, so a 
-        // plain slice: many thrads could read the same byte safely.
+        // plain slice: many threads could read the same byte safely.
         rgb: &[u8],
-        // Output: 1 byte per pixel. Runtime2DIndex = "2D index whose row width" is given at launch" (not baked in like Index2D<WIDTH>)
+        // Output: 1 byte per pixel. Runtime2DIndex = "2D index whose row width is given at launch" (not baked in like Index2D<WIDTH>)
         // The host binds that width with RowWidth::new(&mut buf, width).
         mut gray: DisjointSlice<u8, thread::Runtime2DIndex>,
         // Runtime2DIndex means threads write to it with a (row, col) ticket, which
@@ -184,10 +184,10 @@ mod kernels {
         // `gray` and returns None if col >= width. It DOES NOT check row.
         // On Some, gray_idx is this thread's "one spot per thread" ticket.
         // 
-        // Check col. `if let Some(x)` = value { ... }`: if value is Some, take out what's inside,
+        // Check col. `if let Some(x) = value { ... }`: if value is Some, take out what's inside,
         // name it x, and run the block; if None, skip the block (this thread does nothing).
         // index_2d_runtime gives Some(ticket) only if col < width (the width bound to `gray`).
-        // It DOES NOT check row. The ticket holds this thread's (row, col); get mut turns it into 
+        // It DOES NOT check row. The ticket holds this thread's (row, col); get_mut turns it into 
         // row * width + col later.
         // It is checking if this thread is within the limits of the output or not; if it is not, do nothing (skip).
         if let Some(gray_idx) = thread::index_2d_runtime(&gray) {
@@ -212,7 +212,7 @@ mod kernels {
                 // Weights add up to 1.0, so the result stays in 0..=255
                 let value = 0.21 * r + 0.72 * g + 0.07 * b;
 
-                // 5. Write: get_mut returns the ticket into this thread's spot
+                // 5. Write: get_mut turns the ticket into this thread's spot
                 // (row * width + col; 1 value per pixel, so no * 3).
                 // `as u8` cuts off the decimals (117.5 -> 117).
 
@@ -226,8 +226,8 @@ mod kernels {
                     // so `*out = ...` writes into the buffer itself.
                     *out = value as u8;
                 }
-                // This checks col < width again and that the spot is inside the buffer; if not
-                // None, and the write is skipped. With correct host code (buffer = width * height,
+                // This checks col < width again and that the spot is inside the buffer; if not, it returns
+                // None and the write is skipped. With correct host code (buffer = width * height,
                 // same width bound) it's always Some: a safety net, so a host bug gives missing pixels
                 // instead of corrupted memory.
             }
@@ -240,7 +240,7 @@ mod kernels {
 // 3. if let Some(out) = gray.get_mut(gray_idx): if the ticket's spot (row * width + col) is inside gray_dev (below its length
 //      and col < width checked once more), take out a reference to that spot and call it out, then write there.
 
-// "Ticket" a value only index_2d_runtime can make. It holds this thread's (row, col) and proves
+// "Ticket": a value only index_2d_runtime can make. It holds this thread's (row, col) and proves
 // the thread passed the col < width check. get_mut only accepts a ticket, not a plain number
 // so a thread can only ever write to its own spot. 
 
@@ -254,8 +254,8 @@ mod kernels {
 //      then get_mut linearizes to find its spot in the flat gray_dev, and *out = value WRITEs it there.
 
 // main returns a Result: Ok(()) if everything worked, or an error.
-// `Box<dyn std::error::Error` = "any kind of error":
-// - std:error::Error is a trait (a set of abilities) that every error type has, e.g. it can describe itself in a message
+// `Box<dyn std::error::Error>` = "any kind of error":
+// - std::error::Error is a trait (a set of abilities) that every error type has, e.g. it can describe itself in a message
 // - `dyn` = the exact type is only known when the program runs (an image error, a GPU error...).
 // - `Box` = put it in its own box of memory, because different error types have different sizes and Rust needs one fixed size to return.
 // That's why `?` works on both image errors and GPU errors in main
@@ -267,11 +267,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let picture = image::open(INPUT)?;
 
     // Files come in many shapes: RGB, RGBA (with a 4th transparency value), gray, 16 bits per value...
-    // rgb8() converts whatever we got into one fixed shape: 3 values per pixel (R, G, B) each a u8 (0..=255).
+    // to_rgb8() converts whatever we got into one fixed shape: 3 values per pixel (R, G, B) each a u8 (0..=255).
     // Transparency is dropped. Now every pixel is exactly 3 bytes.
     let rgb = picture.to_rgb8();
 
-    // Thw size comes from the file, so we only know it NOW, at run time.
+    // The size comes from the file, so we only know it NOW, at run time.
     // That's why the kernel can't use a constant like matmul's WIDTH.
     let width = rgb.width(); // pixels across = number of columns (u32)
     let height = rgb.height(); // pixels down = number of rows (u32)
@@ -304,14 +304,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // We can't read it directly from the CPU.
     //
     // from_host: reserves GPU memory (right away), queues the copy, then WAITS until
-    // the bytes are on the GPU. &rgb_host lends the Vec, so we keep it for the CPU check layer.
+    // the bytes are on the GPU. &rgb_host lends the Vec, so we keep it for the CPU check later.
     // Type: DeviceBuffer<u8>.
     let rgb_dev = DeviceBuffer::from_host(&stream, &rgb_host)?;
 
     // zeroed: reserves GPU memory (right away) and queues filling it with 0.
     // Does NOT wait. One byte per pixel, so width * height of them.
     // `mut`: the kernel will write into it.
-    // (Limitation: a pixel the kernel forgets ro write stays 0 = block, so the
+    // (Limitation: a pixel the kernel forgets to write stays 0 = black, so the
     // CPU check can't tell a missing write from a truly black pixel).
     let pixel_count = width as usize * height as usize;
     let mut gray_dev: DeviceBuffer<u8> = DeviceBuffer::zeroed(&stream, pixel_count)?;
@@ -319,7 +319,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // 4. Load the kernels
     //
     // At build time, #[cuda_module] compiled our kernel to PTX (GPU code) and 
-    // packed it into this program. `load` handes that code to the GPU driver,
+    // packed it into this program. `load` hands that code to the GPU driver,
     // which turns it into instructions for this exact GPU.
     // `unsafe`: we promise the packed code really comes from this module;
     // Rust can't check that itself. `module` holds the generated 
@@ -335,7 +335,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The kernel's attributes say what's ALLOWED; this config is what ACTUALLY
     // happens this run. Round UP, separately per direction:
     // blocks across cover the width (columns), blocks down the height (rows).
-    // For 1280 x 591: 80 x 37 blocks; the bottom blocks row hangs one over.
+    // For 1280 x 591: 80 x 37 blocks; the bottom block row hangs one pixel over.
     let blocks_x = width.div_ceil(BLOCK);
     let blocks_y = height.div_ceil(BLOCK);
     // LaunchConfig2D::new(grid, block, shared_mem):
@@ -365,10 +365,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // gray_dev vs width: different things
     //      width = pixels in ONE row (1280), used for col < width check and linearizing
-    //      gray_dev.len() = values in the WHOLE gray bufer, 1 per pixel
+    //      gray_dev.len() = values in the WHOLE gray buffer, 1 per pixel
     // The buffer is flat and only knows its total length. width says
     // where each row starts, so the col < width check and get_mut's row * width + col need it.
-    // RowWidth::new(&mut gray_dev, width) joins thw two for the kernel. The length is only a safety net
+    // RowWidth::new(&mut gray_dev, width) joins the two for the kernel. The length is only a safety net
     // (get_mut checks the spot < gray_dev.len()).
 
     // 6. Copy the gray picture back
@@ -419,7 +419,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // from_raw wraps our flat bytes as a picture: width x height, 1 byte per pixel,
     // row-major (the same layout the kernel wrote). It returns None if the Vec is too
     // short for the width * height, so we turn that into an
-    // error with ok_or and `?` passes it out ouf main.
+    // error with ok_or and `?` passes it out of main.
     let gray_image = GrayImage::from_raw(width, height, gray_host)
         .ok_or("gray buffer has the wrong size")?;
     gray_image.save(OUTPUT)?;
